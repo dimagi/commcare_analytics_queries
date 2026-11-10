@@ -1,5 +1,6 @@
 --BigQuery query name: Connect Opp Home : Tab visits
--- ccc_tab_change sends the translated tab label, so each translation is mapped back to its tab.
+-- ccc_tab_change sends ccc_tab_key from CCCT-2763 on. Older versions send only the translated
+-- tab label, so each translation is mapped back to its tab.
 -- It only fires on a change: visits to the tab the page opens on are counted as home_opened.
 -- legacy_progress is the tab of the delivery screen that Opp Home replaced.
 DECLARE history_days INT64 DEFAULT 28;
@@ -23,6 +24,7 @@ events AS (
   SELECT
     user_pseudo_id,
     event_name,
+    (SELECT value.string_value FROM UNNEST(event_params) WHERE key = 'ccc_tab_key') AS tab_key,
     (SELECT value.string_value FROM UNNEST(event_params) WHERE key = 'ccc_tab_change_name') AS tab_label,
     (SELECT value.string_value FROM UNNEST(event_params) WHERE key = 'firebase_screen') AS screen
   FROM `commcare-a57e4.analytics_153906101.events_intraday_*`
@@ -33,7 +35,7 @@ events AS (
 SELECT
   CASE
     WHEN e.event_name = 'screen_view' THEN 'home_opened'
-    ELSE COALESCE(l.tab, CONCAT('unmapped: ', e.tab_label))
+    ELSE COALESCE(e.tab_key, l.tab, CONCAT('unmapped: ', e.tab_label))
   END AS tab,
   COUNT(*) AS visits,
   COUNT(DISTINCT e.user_pseudo_id) AS users

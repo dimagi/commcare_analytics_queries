@@ -24,6 +24,8 @@ All five write nothing and compute no rates. Each stands alone as a BigQuery sav
 
 `known_issues.toml` is the team's list of issues already judged not to be regressions,
 and `known_issues.py` applies it to the issues query's rows (see [Known issues](#known-issues)).
+`watched_issues.toml` is the opposite: crashes that should never happen, which
+`watched_issues.py` flags on a single occurrence (see [Watched issues](#watched-issues)).
 
 ## Inputs
 
@@ -158,6 +160,71 @@ regression, with the evidence in `reason`. When you check it again on a later re
 move `checked_on` and `checked_release` and update the reason. When a PR fixing it
 merges, set `fixing_pr` and the next planned release as `expected_fix_release`. Remove an
 entry once its fix release shows the issue gone.
+
+## Watched issues
+
+`watched_issues.toml` lists crashes and non-fatals that should never happen, such as lost
+form data, an encrypted database that will not open, a broken PersonalID rule, or user
+data in a report. Where the known-issues list says "this one is not a regression", this
+one says "flag this even once": in CommCare and CommCare LTS, on any version. It matches
+on what the app reports, never on a Crashlytics issue id, because an issue id changes when
+a class is renamed or moved, as `PersonalIdApiHandler` did in 2.65. Each `[[watch]]` holds:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `name` | yes | a short id in lowercase words joined by hyphens, e.g. `connect-db-unreadable` |
+| `title` | yes | a short name for people |
+| `why` | yes | why it matters: what the user or the data loses when it happens |
+| `action` | yes | what to do when it is flagged |
+| `added_on` | yes | the day it was added, a TOML date |
+| `match` | yes | one or more `[[watch.match]]` tables; the entry is seen when any of them matches |
+| `notes` | no | the evidence behind the match, and anything still unsure about it |
+
+A `[[watch.match]]` table matches an event when every field it gives holds, and needs at
+least one of the first five:
+
+| Field | Matches when |
+|---|---|
+| `exception` | any exception in the chain, causes included, has one of these types. A type matches on its last parts, ignoring case and punctuation, with `$` read as `.`: `SQLiteException` matches `android.database.sqlite.SQLiteException`, and `FormRecord.InvalidStateException` matches `...FormRecord$InvalidStateException`. It does not match a subclass, which Crashlytics reports under its own name |
+| `method` | any frame of the exception chain, of the blamed or crashed threads (for an ANR), or the blame frame is in one of these methods. The parts must appear in a row, so a class name alone matches all its methods, and anonymous classes and lambdas are skipped: `ConnectDatabaseHelper.getHandle` matches `ConnectDatabaseHelper$1.getHandle` |
+| `message` | a regular expression found in any exception message of the chain |
+| `log` | a regular expression found in any Crashlytics log line (`CrashUtil.log`) |
+| `invariant` | the event's `invariant` custom key has this value. The app does not set the key yet: it is for a helper that logs a non-fatal from code paths that should never run, which an entry can then match exactly |
+| `error_types` | the event is one of these: `FATAL`, `ANR` or `NON_FATAL` |
+
+The names are compared with `known_issues.py`'s `normalize`, the lists are read and checked
+with its `read_toml` and `check_fields`, and projects are named with its `project_of`.
+
+**The events** are Crashlytics export rows, one per event, as bq prints them in JSON. The
+checker reads these columns, and the query that feeds it should select them, from
+`org_commcare_dalvik_ANDROID` and `org_commcare_lts_ANDROID` alike:
+
+| Column | Used for |
+|---|---|
+| `exceptions` (`type`, `exception_message`, `frames.symbol`) | `exception`, `message`, `method` |
+| `threads` (`blamed`, `crashed`, `frames.symbol`) | `method`, for ANRs |
+| `blame_frame.symbol` | `method` |
+| `logs.message` | `log`. It can be large; leave it out and the `log` tables never match |
+| `custom_keys` | `invariant`, and `device_id` and `domain` for the counts |
+| `error_type`, `issue_id`, `event_id`, `event_timestamp`, `installation_uuid` | the counts |
+| `app` (`commcare` or `lts`, set by the query) and `app_version` (or `application.display_version`) | the counts |
+
+```
+python watched_issues.py --validate
+python watched_issues.py <events.json> [--json]
+```
+
+The first checks the list after an edit. The second prints one row per entry seen in the
+events, with its events, devices, apps, versions and projects next to its why and what to
+do, as a markdown table or as JSON for a report to read. A device counts by its
+`device_id` key, or its `installation_uuid` without one. `python -m pytest mobile/release_health`
+runs the tests, which include an example of what the app reports for each entry.
+
+**Keeping it current.** Ground each entry in the app's code: the throw or log site, and
+what the user loses when it fires, in `why`. Put what is still unsure in `notes`. When an
+entry turns out to fire for a reason that is not a fault, narrow its match rather than
+dropping it. When a known issue's fix ships, it can move here, so that a comeback is
+flagged even once.
 
 ## GA4 failures
 

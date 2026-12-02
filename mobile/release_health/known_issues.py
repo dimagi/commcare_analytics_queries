@@ -53,14 +53,31 @@ def project_of(domain):
     return normalize((domain or "").split(".")[0])
 
 
-def _check_entry(n, e):
-    where = "entry %d (%s)" % (n, e.get("issue_id", "no issue_id"))
-    unknown = set(e) - set(REQUIRED) - set(OPTIONAL)
+def check_fields(where, e, required, optional):
+    """Raise ListError when a table has a field outside required and optional, or lacks a required one."""
+    unknown = set(e) - set(required) - set(optional)
     if unknown:
         raise ListError("%s: unknown field(s) %s" % (where, ", ".join(sorted(unknown))))
-    for f in REQUIRED:
+    for f in required:
         if e.get(f) in (None, ""):
             raise ListError("%s: missing %s" % (where, f))
+
+
+def read_toml(path, top_level):
+    """The TOML file as a dict, raising ListError when it does not parse or has a top-level key outside top_level."""
+    try:
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as e:
+        raise ListError("%s is not valid TOML: %s" % (path, e))
+    unknown = set(data) - set(top_level)
+    if unknown:
+        raise ListError("unknown top-level key(s): %s" % ", ".join(sorted(unknown)))
+    return data
+
+
+def _check_entry(n, e):
+    where = "entry %d (%s)" % (n, e.get("issue_id", "no issue_id"))
+    check_fields(where, e, REQUIRED, OPTIONAL)
     if not ISSUE_ID_RE.fullmatch(e["issue_id"]):
         raise ListError("%s: issue_id must be 32 lowercase hex characters, or 24 for an older issue" % where)
     if not isinstance(e["checked_on"], date):
@@ -86,13 +103,7 @@ def _check_entry(n, e):
 
 def load(path=DEFAULT_LIST):
     """The list as {issue_id: entry}, raising ListError when an entry breaks a rule."""
-    try:
-        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as e:
-        raise ListError("%s is not valid TOML: %s" % (path, e))
-    unknown = set(data) - {"issue"}
-    if unknown:
-        raise ListError("unknown top-level key(s): %s" % ", ".join(sorted(unknown)))
+    data = read_toml(path, {"issue"})
     entries = {}
     for n, e in enumerate(data.get("issue", []), 1):
         _check_entry(n, e)

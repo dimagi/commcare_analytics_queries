@@ -1,5 +1,6 @@
 """Tests for watched_issues.py. Run with `python -m pytest mobile/release_health`."""
 import json
+import re
 
 import pytest
 
@@ -175,7 +176,7 @@ ISE = "java.lang.IllegalStateException"
 LOGIN = "org.commcare.connect.network.personalId.LoginInvalidatedException"
 
 
-@pytest.mark.parametrize("name, ev", [
+SHIPPED_EXAMPLES = [
     ("form-record-not-saved", event(
         ["org.commcare.android.database.user.models.FormRecord$InvalidStateException"],
         frames=["org.commcare.android.database.user.models.FormRecord.updateAndWriteRecord",
@@ -205,8 +206,54 @@ LOGIN = "org.commcare.connect.network.personalId.LoginInvalidatedException"
         [LOGIN], message="Login invalidated due to reason: PERSONALID_LOST_CONFIGURATION_ERROR")),
     ("user-data-in-report", event([ISE], message="No user found for asha.devi@gmail.com")),
     ("user-data-in-report", event([ISE], message="Bad number +254712345678 in request")),
-    ("user-data-in-report", event([ISE], logs=["login|mary@kmc-ug.commcarehq.org|abc"])),
-])
+    ("user-data-in-report", event([ISE], logs=["Sent report for asha.devi@gmail.com"])),
+    ("user-data-in-report", event([ISE], logs=["Beginning install attempt for profile http://bit.ly/someone@example.com"])),
+    ("form-record-not-saved", event(
+        ["org.commcare.utils.SessionUnavailableException"], message="The user database has been closed!",
+        frames=["org.commcare.CommCareApplication$2.getHandle",
+                "org.commcare.tasks.FormRecordCleanupTask.updateAndWriteRecord",
+                "org.commcare.android.database.user.models.FormRecord.updateAndWriteRecord",
+                "org.commcare.android.database.user.models.FormRecord.updateAndProcessRecord",
+                "org.commcare.android.database.user.models.FormRecord.finalizeRecord"])),
+    ("form-record-not-saved", event(
+        ["android.database.SQLException"], message="Failed to update Instance row 5764",
+        frames=["org.commcare.android.database.user.models.FormRecord.finalizeRecord",
+                "org.commcare.android.database.user.models.FormRecord.updateStatus"])),
+    ("form-cannot-be-decrypted", event(
+        ["java.lang.Exception", "java.security.InvalidAlgorithmParameterException"],
+        message="Failed to initialize decryption cipher : Invalid IV",
+        frames=["org.javarosa.core.services.Logger.exception", "org.commcare.utils.FormUploadUtil.getDecryptCipher",
+                "org.commcare.network.EncryptedFileBody.writeTo"])),
+    ("encrypted-db-open-crash", event(
+        ["android.database.sqlite.SQLiteDatabaseLockedException"], error_type="FATAL",
+        message="database is locked (code 5): , while compiling: SELECT COUNT(*) FROM sqlite_schema;",
+        frames=["net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase",
+                "org.commcare.models.database.DbUtil.trySqlCipherDbUpdate",
+                "org.commcare.models.database.user.DatabaseUserOpenHelper.getWritableDatabase"])),
+    ("connect-db-unreadable", event(
+        ["java.lang.RuntimeException"], message="We don't find a record in db to get passphrase",
+        frames=["org.commcare.connect.database.ConnectDatabaseUtils.getConnectDbPassphrase",
+                "org.commcare.connect.database.ConnectDatabaseHelper$1.getHandle",
+                "org.commcare.models.database.SqlStorage.iterate"])),
+    ("connect-db-unreadable", event(error_type="FATAL", exceptions=[
+        {"type": "java.lang.RuntimeException", "exception_message": "Unable to start activity", "frames": []},
+        {"type": "org.commcare.connect.network.LoginInvalidatedException",
+         "exception_message": "Login invalidated due to reason: PERSONALID_DB_STARTUP_ERROR",
+         "frames": [{"symbol": "org.commcare.utils.GlobalErrorUtil.triggerGlobalError"},
+                    {"symbol": "org.commcare.connect.PersonalIdManager.init"}]}])),
+    ("sync-encryption-key-missing", event(
+        ["java.lang.Exception", "java.lang.Exception"],
+        message="Encryption Key Failure: Failed to get or generate encryption key for data pull sync",
+        frames=["org.javarosa.core.services.Logger.exception", "org.commcare.tasks.DataPullTask.doTaskBackgroundHelper"])),
+    ("personalid-credentials-rejected", event(
+        [LOGIN], message="Login invalidated due to reason: PERSONALID_LOST_CONFIGURATION_ERROR",
+        frames=["org.commcare.utils.GlobalErrorUtil.triggerGlobalError",
+                "org.commcare.connect.network.personalId.ConnectSsoHelper$1.onFailure"])),
+]
+SHIPPED_EXAMPLES = [pytest.param(*x, id="%d-%s" % (n, x[0])) for n, x in enumerate(SHIPPED_EXAMPLES)]
+
+
+@pytest.mark.parametrize("name, ev", SHIPPED_EXAMPLES)
 def test_shipped_entries_match_what_the_app_reports(name, ev):
     entries = wi.load()
     assert [f["name"] for f in wi.check([ev], entries)] == [name]
@@ -221,6 +268,15 @@ def test_shipped_entries_match_what_the_app_reports(name, ev):
     event([ISE], message="Error at line 12, offset +1234"),
     event(["java.lang.Exception"], message="Failed to get or generate encryption key",
           frames=["org.commcare.tasks.SomethingElse.run"]),
+    event(error_type="ANR", threads=[{"blamed": "true", "crashed": "false", "frames": [
+        {"symbol": "net.zetetic.database.sqlcipher.SQLiteConnection.nativePrepareStatement"},
+        {"symbol": "org.commcare.connect.database.ConnectDatabaseHelper$1.getHandle"}]}]),
+    event(["java.lang.Exception"], message="Error during task execution: : No element in table USER with names "
+          "[username] and values [mary@kmc-ug.commcarehq.org]"),
+    event(logs=["login|+254712345678|0123456789abcdef0123456789abcdef", "Remote Auth Successful|+254712345678",
+                "User Sync Successful|mary@kmc-ug.commcarehq.org",
+                "Install attempt unsuccessful from: https://www.commcarehq.org/a/proj/apps/download/abc/"
+                "media_profile.ccpr?latest=true&profile=None&username=+254712345678|Failed to connect"]),
 ])
 def test_shipped_entries_leave_expected_reports_alone(ev):
     assert wi.check([ev], wi.load()) == []
@@ -250,3 +306,94 @@ def test_cli_validate_reports_errors(tmp_path, capsys):
     assert wi.main(["--validate", "--list", str(write_list(tmp_path, GOOD))]) == 0
     assert wi.main(["--validate", "--list", str(write_list(tmp_path, GOOD + GOOD))]) == 1
     assert "listed twice" in capsys.readouterr().err
+
+
+def test_threads_read_bq_json_booleans():
+    e = event(error_type="ANR", threads=[
+        {"blamed": "false", "crashed": "false", "frames": [{"symbol": "x.Worker.run"}]},
+        {"blamed": "true", "crashed": "false", "frames": [{"symbol": "x.SqlStorage.iterate"}]}])
+    assert wi.matches({"method": ["SqlStorage.iterate"]}, e)
+    assert not wi.matches({"method": ["Worker.run"]}, e)
+
+
+@pytest.mark.parametrize("pattern, expected", [
+    (r"(?<![\w+])\+[1-9][0-9]{8,14}\b", r"\+[1-9][0-9]{8,14}\b"),
+    (r"a(?=b(c)d)e", "ae"),
+    (r"^(?!(login|x)\|).*?y", "^.*?y"),
+    (r"[(?=]x(?!y)", "[(?=]x"),
+    (r"\(?!x", r"\(?!x"),
+    ("plain (group)", "plain (group)"),
+])
+def test_without_lookarounds(pattern, expected):
+    assert wi.without_lookarounds(pattern) == expected
+
+
+def test_load_rejects_what_re2_cannot_run(tmp_path):
+    with pytest.raises(wi.ki.ListError, match="RE2"):
+        wi.load(write_list(tmp_path, GOOD.replace('exception = ["SQLiteException"]', r"message = '(a)\1'")))
+
+
+def sql_keeps(table, ev):
+    """What watched_issues_daily.sql does with one table of sql_tables, in Python."""
+    def norm(s):
+        return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+    exceptions = ev.get("exceptions") or []
+    symbols = [norm(s) for s in wi.frame_symbols(ev)]
+    checks = [
+        not table["error_types"] or ev.get("error_type") in table["error_types"],
+        table["symbol"] is None or any(re.search(table["symbol"], s) for s in symbols),
+        table["type"] is None or any(re.search(table["type"], norm(x.get("type"))) for x in exceptions),
+        table["message"] is None or any(re.search(table["message"], x.get("exception_message") or "")
+                                        for x in exceptions),
+        table["log"] is None or any(re.search(table["log"], line.get("message") or "")
+                                    for line in ev.get("logs") or []),
+        table["invariant"] is None or (wi.custom_key(ev, "invariant") or "").strip() == table["invariant"],
+    ]
+    return all(checks)
+
+
+def test_sql_filter_keeps_every_event_the_shipped_list_matches():
+    entries = wi.load()
+    tables = wi.sql_tables(entries)
+    assert len(tables) == sum(len(e["match"]) for e in entries.values())
+    for name, ev in [p.values for p in SHIPPED_EXAMPLES]:
+        assert any(sql_keeps(t, ev) for t in tables if t["name"] == name), name
+
+
+def test_sql_tables_shape():
+    entries = {"w": entry({"method": ["ConnectDatabaseHelper$1.getHandle", "Foo"], "error_types": ["FATAL"]},
+                          {"exception": ["java.lang.Exception"], "message": r"(?<!x)abc", "invariant": " k "})}
+    a, b = wi.sql_tables(entries)
+    assert a == {"name": "w", "error_types": ["FATAL"], "symbol": "connectdatabasehelper.*gethandle|foo",
+                 "type": None, "message": None, "log": None, "invariant": None}
+    assert (b["type"], b["message"], b["invariant"]) == ("java.*lang.*exception", "abc", "k")
+
+
+def test_daily_sql_holds_the_current_list():
+    sql = wi.DAILY_SQL.read_text(encoding="utf-8")
+    assert "JSON_QUERY_ARRAY(%s)" % wi.sql_literal(wi.load()) in sql, \
+        "run: python watched_issues.py --sql-literal, and paste it into watched_issues_daily.sql"
+
+
+def test_sql_literal_round_trips():
+    lit = wi.sql_literal(wi.load())
+    body = re.sub(r"\\(.)", r"\1", lit[1:-1])
+    assert json.loads(body) == wi.sql_tables(wi.load())
+
+
+def test_fill_sql():
+    sql = "SELECT CURRENT_DATE() FROM UNNEST(JSON_QUERY_ARRAY('[]')) t, x(JSON_QUERY_ARRAY(t, '$.a'))"
+    out = wi.fill_sql(sql, "'[1]'", "2026-12-02")
+    assert out == "SELECT DATE '2026-12-02' FROM UNNEST(JSON_QUERY_ARRAY('[1]')) t, x(JSON_QUERY_ARRAY(t, '$.a'))"
+    assert wi.fill_sql(sql, "'[1]'").startswith("SELECT CURRENT_DATE()")
+    with pytest.raises(ValueError, match="found 0"):
+        wi.fill_sql("SELECT 1", "'[]'")
+
+
+def test_cli_sql(capsys):
+    assert wi.main(["--sql", "--run-date", "2026-12-02"]) == 0
+    out = capsys.readouterr().out
+    assert "CURRENT_DATE()" not in out and "DATE '2026-12-02'" in out
+    assert wi.sql_literal(wi.load()) in out
+    assert wi.main(["--sql-literal"]) == 0
+    assert capsys.readouterr().out.strip() == wi.sql_literal(wi.load())

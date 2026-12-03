@@ -12,10 +12,14 @@ title = "A completed form's record could not be written"
 why = "FormRecord.updateAndProcessRecord reports the exception when it cannot write the record for a form the user has just completed, and its own comment says the record is wiped when form entry exits: the form the user filled in is lost."
 action = "Find the project from the domain key and the device logs on HQ (TYPE_FORM_ENTRY) for the same time, read the stack for the cause, and open a ticket. Tell the project's field team if forms were lost."
 added_on = 2026-12-01
-notes = "The InvalidStateException it wraps also covers an InvalidStructureException from a broken app build, which is the project's app rather than CommCare; the stack tells them apart. Also matches the SQLException crash finalizeRecord throws on the same failure, through its cause."
+notes = "The InvalidStateException it wraps also covers an InvalidStructureException from a broken app build, which is the project's app rather than CommCare; the stack tells them apart. Checked on 2026-12-02: the export held 13 events from 2026-11-28 to 11-30, all a SessionUnavailableException (the user database closed or the session ended while the form was saved). The second table matches the SQLException finalizeRecord throws on the same failure: the export can carry it without its cause (an LTS event on 2026-10-11 did), so the first table alone missed it."
 
   [[watch.match]]
   method = ["FormRecord.updateAndProcessRecord"]
+
+  [[watch.match]]
+  exception = ["android.database.SQLException"]
+  message = "^Failed to update Instance row"
 
 [[watch]]
 name = "form-cannot-be-decrypted"
@@ -23,7 +27,7 @@ title = "A saved form's encryption key would not load"
 why = "Each saved form is encrypted with its own AES key. FormUploadUtil.getDecryptCipher logs the exception and returns null when the key or cipher is refused, so the form cannot be processed or uploaded and stays unsent on the device."
 action = "Check whether the device's other forms went through, and whether one device model or Android version is behind it. Open a ticket: the form is on the device but unreadable, and needs recovering before the app is reinstalled or the user is wiped."
 added_on = 2026-12-01
-notes = "Callers are FormRecordProcessor, EncryptedFileBody (upload), DumpTask and FormRecordToFileTask. LogSubmissionTask has its own getDecryptCipher, which this does not match."
+notes = "Callers are FormRecordProcessor, EncryptedFileBody (upload), DumpTask and FormRecordToFileTask. LogSubmissionTask has its own getDecryptCipher, which this does not match. Checked on 2026-12-02 against an upload event from 2026-11-16 (Invalid IV from the keystore cipher); its issue had 87 events from 2026-09-02 to 11-16."
 
   [[watch.match]]
   method = ["FormUploadUtil.getDecryptCipher"]
@@ -34,7 +38,7 @@ title = "The app crashed opening an encrypted database"
 why = "The user, app, global and Connect database helpers retry a failed open once with DbUtil.trySqlCipherDbUpdate. A crash means the retry failed too, or a schema migration inside the open failed: the app cannot reach the data on the device until it is fixed."
 action = "Read the exception message (file is not a database, wrong key, disk full, a migration step) and the database in the stack. Check whether the device kept crashing after it, and open a ticket with the device model and version."
 added_on = 2026-12-01
-notes = "FATAL only: each helper logs a NON_FATAL for the first failed open before the retry, which may well succeed. Migrations (onUpgrade) run inside getWritableDatabase, so a migration crash matches too. ANRs stalled in the open, like the known DatabaseConnectOpenHelper.getWritableDatabase ANR, are left out by the same rule."
+notes = "FATAL only: each helper logs a NON_FATAL for the first failed open before the retry, which may well succeed. Migrations (onUpgrade) run inside getWritableDatabase, so a migration crash matches too. ANRs stalled in the open, like the known DatabaseConnectOpenHelper.getWritableDatabase ANR, are left out by the same rule. Checked on 2026-12-02: 10 crashes from 2026-11-28 to 11-30, all 'database is locked' in DbUtil.trySqlCipherDbUpdate under DatabaseUserOpenHelper, on 2.63.4 to 2.65.0."
 
   [[watch.match]]
   method = [
@@ -51,10 +55,11 @@ title = "The Connect database could not be opened"
 why = "When the Connect database will not open (corrupt, or its passphrase missing or not decryptable from the keystore), ConnectDatabaseHelper marks it broken and raises a global PersonalID error, and the app forgets the PersonalID user on the device: the user has to recover their account to use Connect again."
 action = "Read the cause in the chain: an EncryptionUtils.EncryptionException or a missing passphrase points at the keystore (check the device model), an SQLiteException at the database file. Check the PersonalID recovery events for the same device afterwards, and open a ticket."
 added_on = 2026-12-01
-notes = "The first table matches both the exception logged as 'Error opening Connect DB' and the LoginInvalidatedException thrown from the same catch block. The second matches PersonalIdSessionManager.reportUnreadableDatabase at app entry, which raises PERSONALID_DB_STARTUP_ERROR for a database already found broken."
+notes = "The first table matches both the exception logged as 'Error opening Connect DB' and the LoginInvalidatedException thrown from the same catch block. The second matches PersonalIdSessionManager.reportUnreadableDatabase at app entry, which raises PERSONALID_DB_STARTUP_ERROR for a database already found broken. Checked on 2026-12-02: ANRs stalled inside getHandle while the database opens are not a failed open, and were 118 of the 290 events from 2026-11-28 to 11-30, so the first table leaves ANRs out. The other 172 were 2.57.0 devices logging 'We don't find a record in db to get passphrase', a missing passphrase, so they count. The second table matched a crash from 2026-11-20."
 
   [[watch.match]]
   method = ["ConnectDatabaseHelper.getHandle"]
+  error_types = ["FATAL", "NON_FATAL"]
 
   [[watch.match]]
   exception = ["LoginInvalidatedException"]
@@ -66,7 +71,7 @@ title = "Sync stopped: no encryption key for the user's data"
 why = "DataPullTask could not get or generate the user's wrapped key, so the sync ends with ENCRYPTION_FAILURE before it starts. The user cannot sync, and cannot log in for the first time on that device."
 action = "Check the device's login and key record events in the HQ device logs, and whether the user is on a demo or app-managed account. Open a ticket with the project and version."
 added_on = 2026-12-01
-notes = "The exception is a plain java.lang.Exception built at the log call, so the message does the matching."
+notes = "The exception is a plain java.lang.Exception built at the log call, so the message does the matching. Checked on 2026-12-02 against an event from 2026-11-25; its issue had 89 events on CommCare and LTS from 2026-09-03 to 11-25."
 
   [[watch.match]]
   exception = ["java.lang.Exception"]
@@ -79,6 +84,7 @@ title = "A Connect app launch broke the PersonalID user rule"
 why = "A PersonalID user maps to exactly one CommCare user in each app, and a Connect app launch only logs in when a PersonalID user exists. ConnectAppLauncher reports both when they fail: with two CommCare users under one Connect username the launch may log into the wrong one's data, and with no Connect username it crashes."
 action = "Find the app and project, and check the device's UserKeyRecords and its PersonalID history (recoveries, other devices). Open a ticket; two users under one username needs a data fix on the device."
 added_on = 2026-12-01
+notes = "Not seen in the export up to 2026-12-01 (about 90 days of issue titles searched on 2026-12-02), though both reports ship from 2.64.0, so the match rests on the app's code alone."
 
   [[watch.match]]
   exception = ["IllegalStateException"]
@@ -94,7 +100,7 @@ title = "The server refused the device's PersonalID credentials"
 why = "The PersonalID token request came back 400, or a Connect app login had its token denied, so the app raises PERSONALID_LOST_CONFIGURATION_ERROR and forgets the user: the stored credentials no longer work and the user has to recover their account."
 action = "Look the user up in connect-id: was the account reset, locked or recovered on another device just before? If not, the device and server disagree on the credentials, which is a bug on one side: open a ticket."
 added_on = 2026-12-01
-notes = "Unsure how often this fires today. A recovery on another device should raise PERSONALID_LOGIN_FROM_DIFFERENT_DEVICE_ERROR instead, which is not watched. The token-denied path through TokenExceptionHandler forgets the user without throwing, so it never reaches Crashlytics."
+notes = "Checked on 2026-12-02 against an event from 2026-11-16 (ConnectSsoHelper); about 48 events from 2026-09-02 to 11-16 across three issues. A recovery on another device should raise PERSONALID_LOGIN_FROM_DIFFERENT_DEVICE_ERROR instead, which is not watched. The token-denied path through TokenExceptionHandler forgets the user without throwing, so it never reaches Crashlytics."
 
   [[watch.match]]
   exception = ["LoginInvalidatedException"]
@@ -106,10 +112,10 @@ title = "An email address or phone number in a crash report"
 why = "Crashlytics reports leave the device for Google and are read by the whole team, so they must carry no personal data. An exception message or Crashlytics log line with an email address or phone number in it means some code puts user data there."
 action = "Find the throw or log site from the stack and take the value out of the message, then delete the affected events in the Crashlytics console."
 added_on = 2026-12-01
-notes = "Untested against real reports. The email pattern also matches CommCare mobile usernames (name@project.commcarehq.org), which count as user data but may turn out to be common; narrow it if so. The log table needs the daily query to read the export's logs column."
+notes = "Narrowed on 2026-12-02. All 22 events from 2026-11-28 to 11-30 were the user's own CommCare username, which the app logs on purpose: the login|, Remote Auth Successful| and User Sync Successful| log lines, the username= of an app install URL, and a USER lookup error. A name@project.commcarehq.org username no longer matches, and those log lines and username= are left out, so a username that is a phone number (as in one project) is not flagged there. Whether the app should log the username at all is a separate question. Lookarounds are taken out for the daily query's coarse filter, so it keeps more than this matches. The log table needs that query to read the export's logs column."
 
   [[watch.match]]
-  message = '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}|(?<![\w+])\+[1-9][0-9]{8,14}\b'
+  message = '[A-Za-z0-9._%+-]+@(?![A-Za-z0-9.-]*commcarehq\.org\b)[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}|(?<![\w+])\+[1-9][0-9]{8,14}\b'
 
   [[watch.match]]
-  log = '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}|(?<![\w+])\+[1-9][0-9]{8,14}\b'
+  log = '^(?!(login|Remote Auth Successful|User Sync Successful)\|).*?([A-Za-z0-9._%+-]+@(?![A-Za-z0-9.-]*commcarehq\.org\b)[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}|(?<![\w+])(?<!username=)\+[1-9][0-9]{8,14}\b)'

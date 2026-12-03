@@ -25,7 +25,10 @@ All five write nothing and compute no rates. Each stands alone as a BigQuery sav
 `known_issues.toml` is the team's list of issues already judged not to be regressions,
 and `known_issues.py` applies it to the issues query's rows (see [Known issues](#known-issues)).
 `watched_issues.toml` is the opposite: crashes that should never happen, which
-`watched_issues.py` flags on a single occurrence (see [Watched issues](#watched-issues)).
+`watched_issues.py` flags on a single occurrence (see [Watched issues](#watched-issues)), in
+the rows `watched_issues_daily.sql` returns: the CommCare and LTS events of the last 3 full
+days that could match an entry. That query is not about a release and takes none of the
+inputs below.
 
 ## Inputs
 
@@ -209,16 +212,34 @@ checker reads these columns, and the query that feeds it should select them, fro
 | `error_type`, `issue_id`, `event_id`, `event_timestamp`, `installation_uuid` | the counts |
 | `app` (`commcare` or `lts`, set by the query) and `app_version` (or `application.display_version`) | the counts |
 
+bq's JSON prints a BOOL as the string `"true"` or `"false"`; the checker reads either.
+
+**The daily query**, `watched_issues_daily.sql`, returns those rows for both apps and every
+version, over the 3 days ending 2 days before today: the days the export holds in full,
+with enough overlap that a run missed over a weekend loses nothing. It is a coarse filter
+that keeps every event some `[[watch.match]]` table could match, with only the custom keys,
+threads and log lines the checker reads, and `watched_issues.py` does the matching. It
+holds the list as JSON in its `watch` CTE: names lowercased with their punctuation taken
+out, and regular expressions with their lookaheads and lookbehinds taken out, which
+BigQuery's RE2 cannot run (so the list refuses backreferences, atomic groups and
+conditionals). It read 0.86 GB on 2026-12-02. The monitor-mobile skill runs it daily.
+
 ```
 python watched_issues.py --validate
 python watched_issues.py <events.json> [--json]
+python watched_issues.py --sql-literal
+python watched_issues.py --sql [--run-date YYYY-MM-DD] | bq query --use_legacy_sql=false --format=json --max_rows=100000 --project_id=commcare-a57e4 > events.json
 ```
 
 The first checks the list after an edit. The second prints one row per entry seen in the
 events, with its events, devices, apps, versions and projects next to its why and what to
 do, as a markdown table or as JSON for a report to read. A device counts by its
-`device_id` key, or its `installation_uuid` without one. `python -m pytest mobile/release_health`
-runs the tests, which include an example of what the app reports for each entry.
+`device_id` key, or its `installation_uuid` without one. The third prints the list as the
+daily query holds it: after editing the TOML, paste it over the `JSON_QUERY_ARRAY('...')`
+in the `watch` CTE, or a test fails. The fourth prints the daily query with the current
+list, as of `--run-date` (default today), and runs it. `python -m pytest mobile/release_health`
+runs the tests, which include an example of what the app reports for each entry, shaped
+like the real export rows, and check that the daily query keeps each one.
 
 **Keeping it current.** Ground each entry in the app's code: the throw or log site, and
 what the user loses when it fires, in `why`. Put what is still unsure in `notes`. When an

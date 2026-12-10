@@ -112,7 +112,7 @@ def _check_entry(n, e):
     if not isinstance(e["added_on"], date):
         raise ki.ListError("%s: added_on must be a TOML date, like 2026-12-01" % where)
     v = e.get("exclude_versions", [])
-    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+    if not isinstance(v, list) or not all(isinstance(x, str) and x and x == x.strip() for x in v):
         raise ki.ListError("%s: exclude_versions must be a list of versions, like [\"2.57.0\"]" % where)
     if not isinstance(e["match"], list):
         raise ki.ListError("%s: match must be one or more [[watch.match]] tables" % where)

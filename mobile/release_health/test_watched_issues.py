@@ -72,6 +72,7 @@ def test_load_good(tmp_path):
     (("  [[watch.match]]\n", ""), "unknown field"),
     (("added_on = 2026-12-01", 'added_on = 2026-12-01\nexclude_versions = "2.57.0"'), "exclude_versions"),
     (("added_on = 2026-12-01", 'added_on = 2026-12-01\nexclude_versions = [""]'), "exclude_versions"),
+    (("added_on = 2026-12-01", 'added_on = 2026-12-01\nexclude_versions = [" 2.57.0"]'), "exclude_versions"),
 ])
 def test_load_rejects(tmp_path, change, message):
     with pytest.raises(wi.ki.ListError, match=message):
@@ -293,6 +294,12 @@ def test_shipped_entries_match_what_the_app_reports(name, ev):
     event([ISE], message="Unacceptable certificate: emailAddress=admin@example.org, CN=proxy.local, O=Example"),
     event(["org.commcare.resources.model.UnresolvedResourceException"],
           logs=["Beginning install attempt for profile http://bit.ly/simpouss@gmail.com"]),
+    event(["org.commcare.resources.model.UnresolvedResourceException"],
+          message="Install failed for profile http://bit.ly/simpouss@gmail.com"),
+    event(["javax.net.ssl.SSLHandshakeException"],
+          logs=["Handshake refused: EMAILADDRESS=mobile@huawei.com, CN=root.home, L=Wuhan"]),
+    event(["javax.net.ssl.SSLHandshakeException"],
+          logs=["Handshake refused: emailAddress=admin@example.org, CN=proxy.local"]),
     event(["org.commcare.resources.model.UnresolvedResourceException"],
           logs=["Beginning install attempt for profile https://bit.ly/mahadikhalifanassir14@gmail.com"]),
     event(["java.lang.RuntimeException"], message="We don't find a record in db to get passphrase", app_version="2.57.0",

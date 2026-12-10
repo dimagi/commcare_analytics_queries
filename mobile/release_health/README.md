@@ -182,6 +182,7 @@ a class is renamed or moved, as `PersonalIdApiHandler` did in 2.65. Each `[[watc
 | `added_on` | yes | the day it was added, a TOML date |
 | `match` | yes | one or more `[[watch.match]]` tables; the entry is seen when any of them matches |
 | `notes` | no | the evidence behind the match, and anything still unsure about it |
+| `exclude_versions` | no | app versions the entry is never seen on, in either app, such as `["2.57.0"]` for an old version's known fault. Only `watched_issues.py` reads it: the daily query still returns those rows |
 
 A `[[watch.match]]` table matches an event when every field it gives holds, and needs at
 least one of the first five:
@@ -244,7 +245,8 @@ like the real export rows, and check that the daily query keeps each one.
 **Keeping it current.** Ground each entry in the app's code: the throw or log site, and
 what the user loses when it fires, in `why`. Put what is still unsure in `notes`. When an
 entry turns out to fire for a reason that is not a fault, narrow its match rather than
-dropping it. When a known issue's fix ships, it can move here, so that a comeback is
+dropping it: a lookbehind or lookahead in its regular expression for a pattern, or
+`exclude_versions` for an old version's known fault. When a known issue's fix ships, it can move here, so that a comeback is
 flagged even once.
 
 ## GA4 failures

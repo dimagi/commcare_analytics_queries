@@ -70,6 +70,8 @@ def test_load_good(tmp_path):
     (('exception = ["SQLiteException"]\n  method = ["DatabaseUserOpenHelper.getWritableDatabase"]',
       'error_types = ["FATAL"]'), "needs at least one of"),
     (("  [[watch.match]]\n", ""), "unknown field"),
+    (("added_on = 2026-12-01", 'added_on = 2026-12-01\nexclude_versions = "2.57.0"'), "exclude_versions"),
+    (("added_on = 2026-12-01", 'added_on = 2026-12-01\nexclude_versions = [""]'), "exclude_versions"),
 ])
 def test_load_rejects(tmp_path, change, message):
     with pytest.raises(wi.ki.ListError, match=message):
@@ -149,6 +151,15 @@ def test_entry_matches_any_of_its_tables():
     assert not wi.entry_matches(e, event(["java.lang.RuntimeException"]))
 
 
+def test_entry_matches_leaves_out_excluded_versions():
+    e = entry({"exception": ["IllegalStateException"]}, exclude_versions=["2.57.0"])
+    assert not wi.entry_matches(e, event([ISE], app_version="2.57.0"))
+    assert not wi.entry_matches(e, event([ISE], app_version=None, application={"display_version": "2.57.0"}))
+    assert wi.entry_matches(e, event([ISE], app_version="2.65.0"))
+    assert wi.entry_matches(e, event([ISE], app_version="2.57.1"))
+    assert wi.check([event([ISE], app_version="2.57.0")], {"w": e}) == []
+
+
 def test_check_flags_a_single_event_and_sums_by_entry():
     entries = {"a": entry({"exception": ["IllegalStateException"]}, name="a"),
                "b": entry({"message": "never"}, name="b")}
@@ -207,7 +218,11 @@ SHIPPED_EXAMPLES = [
     ("user-data-in-report", event([ISE], message="No user found for asha.devi@gmail.com")),
     ("user-data-in-report", event([ISE], message="Bad number +254712345678 in request")),
     ("user-data-in-report", event([ISE], logs=["Sent report for asha.devi@gmail.com"])),
-    ("user-data-in-report", event([ISE], logs=["Beginning install attempt for profile http://bit.ly/someone@example.com"])),
+    ("user-data-in-report", event(
+        ["javax.net.ssl.SSLHandshakeException"],
+        message="Unacceptable certificate: EMAILADDRESS=mobile@huawei.com, CN=root.home, contact asha.devi@gmail.com")),
+    ("user-data-in-report", event([ISE], logs=[
+        "Beginning install attempt for profile http://bit.ly/abc for asha.devi@gmail.com"])),
     ("form-record-not-saved", event(
         ["org.commcare.utils.SessionUnavailableException"], message="The user database has been closed!",
         frames=["org.commcare.CommCareApplication$2.getHandle",
@@ -273,6 +288,18 @@ def test_shipped_entries_match_what_the_app_reports(name, ev):
         {"symbol": "org.commcare.connect.database.ConnectDatabaseHelper$1.getHandle"}]}]),
     event(["java.lang.Exception"], message="Error during task execution: : No element in table USER with names "
           "[username] and values [mary@kmc-ug.commcarehq.org]"),
+    event(["org.commcare.resources.model.UnresolvedResourceException", "javax.net.ssl.SSLHandshakeException"],
+          message="Unacceptable certificate: EMAILADDRESS=mobile@huawei.com, CN=root.home, L=Wuhan, ST=Hubei, C=CN"),
+    event([ISE], message="Unacceptable certificate: emailAddress=admin@example.org, CN=proxy.local, O=Example"),
+    event(["org.commcare.resources.model.UnresolvedResourceException"],
+          logs=["Beginning install attempt for profile http://bit.ly/simpouss@gmail.com"]),
+    event(["org.commcare.resources.model.UnresolvedResourceException"],
+          logs=["Beginning install attempt for profile https://bit.ly/mahadikhalifanassir14@gmail.com"]),
+    event(["java.lang.RuntimeException"], message="We don't find a record in db to get passphrase", app_version="2.57.0",
+          frames=["org.commcare.connect.database.ConnectDatabaseUtils.getConnectDbPassphrase",
+                  "org.commcare.connect.database.ConnectDatabaseHelper$1.getHandle"]),
+    event(["org.commcare.connect.network.LoginInvalidatedException"], app_version="2.57.0", error_type="FATAL",
+          message="Login invalidated due to reason: PERSONALID_DB_STARTUP_ERROR"),
     event(logs=["login|+254712345678|0123456789abcdef0123456789abcdef", "Remote Auth Successful|+254712345678",
                 "User Sync Successful|mary@kmc-ug.commcarehq.org",
                 "Install attempt unsuccessful from: https://www.commcarehq.org/a/proj/apps/download/abc/"
@@ -280,6 +307,19 @@ def test_shipped_entries_match_what_the_app_reports(name, ev):
 ])
 def test_shipped_entries_leave_expected_reports_alone(ev):
     assert wi.check([ev], wi.load()) == []
+
+
+def test_connect_db_unreadable_skips_2_57_0_only():
+    entries = wi.load()
+    passphrase = dict(message="We don't find a record in db to get passphrase",
+                      frames=["org.commcare.connect.database.ConnectDatabaseUtils.getConnectDbPassphrase",
+                              "org.commcare.connect.database.ConnectDatabaseHelper$1.getHandle"])
+    events = [event(["java.lang.RuntimeException"], app_version="2.57.0", issue_id="fe2ddf9e", **passphrase),
+              event(["java.lang.RuntimeException"], app_version="2.65.0", issue_id="cd076d78", error_type="FATAL",
+                    **passphrase)]
+    [f] = wi.check(events, entries)
+    assert f["name"] == "connect-db-unreadable"
+    assert (f["events"], f["versions"], f["issue_ids"]) == (1, ["2.65.0"], ["cd076d78"])
 
 
 def test_cli_markdown_and_json(tmp_path, capsys):

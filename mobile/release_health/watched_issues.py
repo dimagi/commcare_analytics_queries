@@ -22,7 +22,7 @@ DEFAULT_LIST = Path(__file__).with_name("watched_issues.toml")
 DAILY_SQL = Path(__file__).with_name("watched_issues_daily.sql")
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 REQUIRED = ("name", "title", "why", "action", "added_on", "match")
-OPTIONAL = ("notes",)
+OPTIONAL = ("notes", "exclude_versions")
 MATCHERS = ("exception", "method", "message", "log", "invariant")
 MATCH_OPTIONAL = ("error_types",)
 LOOKAROUND_RE = re.compile(r"\(\?<?[=!]")
@@ -111,6 +111,9 @@ def _check_entry(n, e):
         raise ki.ListError("%s: name must be lowercase words joined by hyphens" % where)
     if not isinstance(e["added_on"], date):
         raise ki.ListError("%s: added_on must be a TOML date, like 2026-12-01" % where)
+    v = e.get("exclude_versions", [])
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+        raise ki.ListError("%s: exclude_versions must be a list of versions, like [\"2.57.0\"]" % where)
     if not isinstance(e["match"], list):
         raise ki.ListError("%s: match must be one or more [[watch.match]] tables" % where)
     for k, m in enumerate(e["match"], 1):
@@ -174,13 +177,15 @@ def matches(m, event):
     return True
 
 
-def entry_matches(entry, event):
-    """Whether any of the entry's match tables matches the event."""
-    return any(matches(m, event) for m in entry["match"])
-
-
 def app_version(event):
     return event.get("app_version") or (event.get("application") or {}).get("display_version")
+
+
+def entry_matches(entry, event):
+    """Whether any of the entry's match tables matches the event, unless its version is one the entry leaves out."""
+    if app_version(event) in entry.get("exclude_versions", []):
+        return False
+    return any(matches(m, event) for m in entry["match"])
 
 
 def check(events, entries):
